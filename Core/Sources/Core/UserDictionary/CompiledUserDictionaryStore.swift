@@ -83,6 +83,16 @@ public enum CompiledUserDictionaryStore {
     static func defaultCharIDFileURL() -> URL? {
         _ = DicdataStore.withDefaultDictionary(preloadDictionary: false)
         let fileManager = FileManager.default
+        // Linux では、SwiftPM のリソースは実行ファイルの隣の `<パッケージ>_<ターゲット>.resources` に置かれ、
+        // `Bundle.allBundles` には現れない
+        let siblingURLs = (try? fileManager.contentsOfDirectory(at: Bundle.main.bundleURL, includingPropertiesForKeys: nil)) ?? []
+        let siblingCharIDFileURL = siblingURLs.lazy
+            .filter { $0.pathExtension == "resources" }
+            .map { $0.appendingPathComponent("Dictionary/louds/charID.chid", isDirectory: false) }
+            .first { fileManager.fileExists(atPath: $0.path) }
+        if let siblingCharIDFileURL {
+            return siblingCharIDFileURL
+        }
         var resourceURLs = (Bundle.allBundles + Bundle.allFrameworks).compactMap(\.resourceURL)
 
         if let mainResourceURL = Bundle.main.resourceURL,

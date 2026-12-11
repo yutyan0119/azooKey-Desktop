@@ -1,0 +1,332 @@
+#!/usr/bin/python3
+"""azooKey の設定ウィンドウ。
+
+設定の読み書きは、エンジンの実行ファイル (ibus-engine-azookey) に任せる。保存先も値の形式も
+macOS 版と同じ Core の Config が決めているので、ここでは JSON を受け渡すだけにする。
+変更はすぐ保存し、エンジンは次に入力先へフォーカスが移ったときに読み直す。
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
+
+APP_ID = "dev.ensan.inputmethod.azooKey.Setup"
+ENGINE_NAME = "ibus-engine-azookey"
+# 続けて変えた値をまとめて保存するまでの待ち時間 (ミリ秒)
+SAVE_DELAY_MS = 400
+
+# (保存する値, 表示名)。値は Core の Config の定義に合わせる
+INPUT_STYLES = [
+    ("default", "ローマ字入力"),
+    ("defaultKanaJIS", "かな入力 (JIS)"),
+    ("defaultKanaUS", "かな入力 (US)"),
+    ("defaultAZIK", "AZIK"),
+]
+# カスタム入力テーブルは編集画面がないので、すでに選ばれているときだけ選択肢に出す
+CUSTOM_INPUT_STYLE = ("custom", "カスタム")
+PUNCTUATION_STYLES = [
+    (1, "、と。"),
+    (3, "、と．"),
+    (2, "，と。"),
+    (4, "，と．"),
+]
+LEARNING_MODES = [
+    ("inputAndOutput", "学習する"),
+    ("onlyOutput", "学習を停止"),
+    ("nothing", "学習を無視"),
+]
+
+
+class EngineError(Exception):
+    pass
+
+
+class Engine:
+    """設定を読み書きするために呼び出す、エンジンの実行ファイル"""
+
+    def __init__(self) -> None:
+        # 環境変数 AZOOKEY_ENGINE (開発用)、このファイルと同じディレクトリの順で探す
+        override = os.environ.get("AZOOKEY_ENGINE")
+        sibling = os.path.join(os.path.dirname(os.path.realpath(__file__)), ENGINE_NAME)
+        self.path = override if override else sibling
+
+    def _run(self, option: str, stdin: str | None = None) -> str:
+        try:
+            result = subprocess.run(
+                [self.path, option], input=stdin, capture_output=True, text=True, check=False
+            )
+        except OSError as error:
+            raise EngineError(f"{self.path} を実行できません: {error}") from error
+        if result.returncode != 0:
+            lines = result.stderr.strip().splitlines()
+            raise EngineError(lines[-1] if lines else f"{option} が失敗しました")
+        return result.stdout
+
+    def load(self) -> dict:
+        try:
+            return json.loads(self._run("--print-settings"))
+        except json.JSONDecodeError as error:
+            raise EngineError(f"設定を読めません: {error}") from error
+
+    def apply(self, changes: dict) -> None:
+        self._run("--apply-settings", json.dumps(changes, ensure_ascii=False))
+
+    def reset_learning(self) -> None:
+        self._run("--reset-learning")
+
+
+class SetupWindow(Adw.PreferencesWindow):
+    def __init__(self, application: Adw.Application, engine: Engine, settings: dict) -> None:
+        super().__init__(application=application, title="azooKey の設定")
+        self.engine = engine
+        self.settings = settings
+        self.pending: dict = {}
+        self.save_source: int | None = None
+        self.dictionary_rows: list[tuple[Adw.PreferencesRow, Gtk.Entry, Gtk.Entry, str | None]] = []
+        self.set_default_size(640, 680)
+        self.set_search_enabled(False)
+        self.add(self._general_page())
+        self.add(self._dictionary_page())
+        self.add(self._advanced_page())
+        self.connect("close-request", self._on_close_request)
+
+    # MARK: - 保存
+
+    def queue(self, key: str, value) -> None:
+        """変更を控えておき、少し待ってからまとめて保存する"""
+        self.pending[key] = value
+        if self.save_source is not None:
+            GLib.source_remove(self.save_source)
+        self.save_source = GLib.timeout_add(SAVE_DELAY_MS, self._on_save_timeout)
+
+    def _on_save_timeout(self) -> bool:
+        self.save_source = None
+        self.flush()
+        return GLib.SOURCE_REMOVE
+
+    def flush(self) -> None:
+        if self.save_source is not None:
+            GLib.source_remove(self.save_source)
+            self.save_source = None
+        if not self.pending:
+            return
+        changes, self.pending = self.pending, {}
+        try:
+            self.engine.apply(changes)
+        except EngineError as error:
+            self.show_message(f"保存できませんでした: {error}")
+
+    def show_message(self, message: str) -> None:
+        self.add_toast(Adw.Toast(title=message, timeout=5))
+
+    def _on_close_request(self, _window) -> bool:
+        self.flush()
+        return False
+
+    # MARK: - 行の部品
+
+    def _switch_row(self, key: str, title: str, subtitle: str | None = None) -> Adw.SwitchRow:
+        row = Adw.SwitchRow(title=title, active=bool(self.settings.get(key)))
+        if subtitle:
+            row.set_subtitle(subtitle)
+        row.connect("notify::active", lambda row, _param: self.queue(key, row.get_active()))
+        return row
+
+    def _combo_row(self, key: str, title: str, choices: list[tuple]) -> Adw.ComboRow:
+        values = [value for value, _label in choices]
+        row = Adw.ComboRow(title=title, model=Gtk.StringList.new([label for _value, label in choices]))
+        current = self.settings.get(key)
+        if current in values:
+            row.set_selected(values.index(current))
+        row.connect("notify::selected", lambda row, _param: self.queue(key, values[row.get_selected()]))
+        return row
+
+    # MARK: - ページ
+
+    def _general_page(self) -> Adw.PreferencesPage:
+        page = Adw.PreferencesPage(name="general", title="一般", icon_name="input-keyboard-symbolic")
+
+        conversion = Adw.PreferencesGroup(title="変換")
+        conversion.add(
+            self._switch_row("liveConversion", "ライブ変換", "入力した文字を、変換キーを押さずに変換します")
+        )
+        page.add(conversion)
+
+        input_group = Adw.PreferencesGroup(title="入力")
+        input_styles = list(INPUT_STYLES)
+        if self.settings.get("inputStyle") == CUSTOM_INPUT_STYLE[0]:
+            input_styles.append(CUSTOM_INPUT_STYLE)
+        input_group.add(self._combo_row("inputStyle", "入力方式", input_styles))
+        input_group.add(self._combo_row("punctuationStyle", "句読点の種類", PUNCTUATION_STYLES))
+        input_group.add(self._switch_row("typeBackSlash", "円記号の代わりにバックスラッシュを入力"))
+        input_group.add(self._switch_row("typeHalfSpace", "スペースは常に半角を入力"))
+        page.add(input_group)
+
+        learning = Adw.PreferencesGroup(title="学習")
+        learning.add(self._combo_row("learning", "履歴学習", LEARNING_MODES))
+        reset_row = Adw.ActionRow(title="履歴学習データ", subtitle="これまでに学習した変換の履歴を消去します")
+        reset_button = Gtk.Button(label="リセット", valign=Gtk.Align.CENTER)
+        reset_button.add_css_class("destructive-action")
+        reset_button.connect("clicked", self._on_reset_learning_clicked)
+        reset_row.add_suffix(reset_button)
+        learning.add(reset_row)
+        page.add(learning)
+        return page
+
+    def _advanced_page(self) -> Adw.PreferencesPage:
+        page = Adw.PreferencesPage(name="advanced", title="詳細", icon_name="preferences-other-symbolic")
+
+        zenzai = Adw.PreferencesGroup(
+            title="Zenzai", description="ニューラルかな漢字変換の設定です。モデルが入っているときに使われます"
+        )
+        profile = Adw.EntryRow(title="変換プロフィール (例: 田中太郎/高校生)", text=self.settings.get("zenzaiProfile") or "")
+        profile.connect("changed", lambda row: self.queue("zenzaiProfile", row.get_text()))
+        zenzai.add(profile)
+        limit = Adw.SpinRow.new_with_range(1, 50, 1)
+        limit.set_title("推論上限")
+        limit.set_subtitle("1 回の変換で推論する回数の上限です。小さくすると速く、大きくすると正確になります")
+        limit.set_value(self.settings.get("zenzaiInferenceLimit") or 5)
+        limit.connect("notify::value", lambda row, _param: self.queue("zenzaiInferenceLimit", int(row.get_value())))
+        zenzai.add(limit)
+        page.add(zenzai)
+
+        debug = Adw.PreferencesGroup(title="開発中の機能")
+        debug.add(self._switch_row("debugPredictiveTyping", "予測入力", "入力の続きの候補を表示し、Tab で確定します"))
+        debug.add(self._switch_row("debugTypoCorrection", "入力訂正", "打ち間違いを直した候補を表示します"))
+        debug.add(self._switch_row("debugWindow", "デバッグウィンドウ"))
+        page.add(debug)
+        return page
+
+    # MARK: - 学習データのリセット
+
+    def _on_reset_learning_clicked(self, _button) -> None:
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            modal=True,
+            heading="履歴学習データをリセットしますか？",
+            body="これまでに学習した変換の履歴を消去します。元には戻せません。",
+        )
+        dialog.add_response("cancel", "キャンセル")
+        dialog.add_response("reset", "リセット")
+        dialog.set_response_appearance("reset", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self._on_reset_learning_response)
+        dialog.present()
+
+    def _on_reset_learning_response(self, _dialog, response: str) -> None:
+        if response != "reset":
+            return
+        try:
+            self.engine.reset_learning()
+        except EngineError as error:
+            self.show_message(f"リセットできませんでした: {error}")
+            return
+        self.show_message("履歴学習データは、次に入力を始めるときに消去されます")
+
+    # MARK: - ユーザー辞書
+
+    def _dictionary_page(self) -> Adw.PreferencesPage:
+        page = Adw.PreferencesPage(name="dictionary", title="ユーザー辞書", icon_name="accessories-dictionary-symbolic")
+        self.dictionary_group = Adw.PreferencesGroup(
+            title="ユーザー辞書", description="単語と読みを登録します。読みはひらがなで入力します"
+        )
+        add_button = Gtk.Button(valign=Gtk.Align.CENTER)
+        add_button.set_child(Adw.ButtonContent(icon_name="list-add-symbolic", label="追加"))
+        add_button.add_css_class("flat")
+        add_button.connect("clicked", self._on_add_entry_clicked)
+        self.dictionary_group.set_header_suffix(add_button)
+        for entry in self.settings.get("userDictionary") or []:
+            self._add_dictionary_row(entry.get("word", ""), entry.get("reading", ""), entry.get("hint"))
+        page.add(self.dictionary_group)
+        return page
+
+    def _add_dictionary_row(self, word: str, reading: str, hint: str | None) -> Gtk.Entry:
+        row = Adw.PreferencesRow(activatable=False)
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            margin_top=8,
+            margin_bottom=8,
+            margin_start=12,
+            margin_end=12,
+        )
+        word_entry = Gtk.Entry(text=word, placeholder_text="単語", hexpand=True)
+        reading_entry = Gtk.Entry(text=reading, placeholder_text="読み", hexpand=True)
+        remove_button = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="削除")
+        remove_button.add_css_class("flat")
+        box.append(word_entry)
+        box.append(reading_entry)
+        box.append(remove_button)
+        row.set_child(box)
+        item = (row, word_entry, reading_entry, hint)
+        self.dictionary_rows.append(item)
+        self.dictionary_group.add(row)
+        word_entry.connect("changed", lambda _entry: self._queue_dictionary())
+        reading_entry.connect("changed", lambda _entry: self._queue_dictionary())
+        remove_button.connect("clicked", lambda _button: self._remove_dictionary_row(item))
+        return word_entry
+
+    def _on_add_entry_clicked(self, _button) -> None:
+        self._add_dictionary_row("", "", None).grab_focus()
+
+    def _remove_dictionary_row(self, item) -> None:
+        self.dictionary_rows.remove(item)
+        self.dictionary_group.remove(item[0])
+        self._queue_dictionary()
+
+    def _queue_dictionary(self) -> None:
+        entries = []
+        for _row, word_entry, reading_entry, hint in self.dictionary_rows:
+            word = word_entry.get_text().strip()
+            reading = reading_entry.get_text().strip()
+            # 入力の途中の行は保存しない
+            if not word or not reading:
+                continue
+            entry = {"word": word, "reading": reading}
+            if hint:
+                entry["hint"] = hint
+            entries.append(entry)
+        self.queue("userDictionary", entries)
+
+
+class SetupApplication(Adw.Application):
+    def __init__(self) -> None:
+        super().__init__(application_id=APP_ID)
+        self.window: SetupWindow | None = None
+
+    def do_activate(self) -> None:
+        if self.window is None:
+            engine = Engine()
+            try:
+                settings = engine.load()
+            except EngineError as error:
+                print(f"azookey-setup: {error}", file=sys.stderr)
+                self._show_error(str(error))
+                return
+            self.window = SetupWindow(self, engine, settings)
+            self.window.connect("destroy", self._on_window_destroy)
+        self.window.present()
+
+    def _on_window_destroy(self, _window) -> None:
+        self.window = None
+
+    def _show_error(self, message: str) -> None:
+        window = Adw.ApplicationWindow(application=self)
+        dialog = Adw.MessageDialog(
+            transient_for=window, heading="azooKey の設定を開けません", body=message
+        )
+        dialog.add_response("close", "閉じる")
+        dialog.connect("response", lambda _dialog, _response: self.quit())
+        dialog.present()
+
+
+if __name__ == "__main__":
+    sys.exit(SetupApplication().run(sys.argv))

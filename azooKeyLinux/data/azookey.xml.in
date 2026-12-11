@@ -19,6 +19,7 @@
       <longname>azooKey</longname>
       <description>azooKey (Japanese Input Method)</description>
       <rank>80</rank>
+      <setup>@LIBEXECDIR@/azookey-setup</setup>
       <symbol>あ</symbol>
     </engine>
   </engines>

@@ -5,6 +5,7 @@
 #define AZK_COMPONENT_NAME "dev.ensan.inputmethod.azooKey"
 #define AZK_ENGINE_NAME "azookey"
 #define AZK_INPUT_MODE_PROPERTY "InputMode"
+#define AZK_SETUP_PROPERTY "Setup"
 
 typedef struct {
     IBusEngine parent;
@@ -303,8 +304,20 @@ void azk_engine_update_input_mode(AzkEngineRef engine, int is_japanese) {
         NULL
     );
     ibus_property_set_symbol(property, ibus_text_new_from_string(is_japanese ? "あ" : "A"));
+    IBusProperty *setup = ibus_property_new(
+        AZK_SETUP_PROPERTY,
+        PROP_TYPE_NORMAL,
+        ibus_text_new_from_string("設定…"),
+        NULL,
+        ibus_text_new_from_string("azooKey の設定を開く"),
+        TRUE,
+        TRUE,
+        PROP_STATE_UNCHECKED,
+        NULL
+    );
     IBusPropList *list = ibus_prop_list_new();
     ibus_prop_list_append(list, property);
+    ibus_prop_list_append(list, setup);
     // 一覧ごと登録し直す。フォーカスを得た直後でも、表示が必ず最新になる
     ibus_engine_register_properties(IBUS_ENGINE(engine), list);
 }

@@ -26,6 +26,7 @@ typedef struct {
     void (*cursor_up)(void *context);
     void (*cursor_down)(void *context);
     void (*candidate_clicked)(void *context, unsigned int index, unsigned int button, unsigned int state);
+    /// name は "InputMode" (入力モードの切り替え) か "Setup" (設定を開く)。
     void (*property_activate)(void *context, const char *name, unsigned int state);
     /// text は UTF-8。cursor と anchor は文字数 (Unicode スカラー) での位置。
     void (*set_surrounding_text)(void *context, const char *text, unsigned int cursor, unsigned int anchor);
@@ -72,7 +73,7 @@ void azk_engine_update_lookup_table(
 void azk_engine_hide_lookup_table(AzkEngineRef engine);
 /// text が NULL のときは隠す。
 void azk_engine_update_auxiliary_text(AzkEngineRef engine, const char *text);
-/// トップバーなどに出す入力モードの表示を更新する。
+/// トップバーなどに出す入力モードの表示を更新する。メニューには「設定…」も並べる。
 void azk_engine_update_input_mode(AzkEngineRef engine, int is_japanese);
 /// 入力先アプリが前後の文字列を渡せるか。
 int azk_engine_supports_surrounding_text(AzkEngineRef engine);

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=azooKey Settings
+Name[ja]=azooKey の設定
+Comment=Configure the azooKey Japanese input method
+Comment[ja]=日本語入力 azooKey の設定を変更します
+Exec=@LIBEXECDIR@/azookey-setup
+Icon=preferences-desktop-keyboard
+Categories=Settings;
+StartupNotify=true
+StartupWMClass=dev.ensan.inputmethod.azooKey.Setup

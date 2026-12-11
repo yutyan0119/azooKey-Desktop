@@ -4,7 +4,9 @@
 run.sh が用意した専用の ibus-daemon に接続する (IBUS_ADDRESS)。
 """
 
+import json
 import os
+import subprocess
 import sys
 import time
 
@@ -44,6 +46,7 @@ class Client:
         self.candidates: list[str] | None = None
         self.candidate_cursor: int | None = None
         self.mode_symbol: str | None = None
+        self.property_keys: list[str] = []
         self.context.connect("commit-text", self._on_commit)
         self.context.connect("update-preedit-text", self._on_preedit)
         self.context.connect("hide-preedit-text", self._on_hide_preedit)
@@ -77,6 +80,9 @@ class Client:
         self.candidate_cursor = None
 
     def _on_properties(self, _context, props) -> None:
+        self.property_keys = []
+        while (item := props.get(len(self.property_keys))) is not None:
+            self.property_keys.append(item.get_key())
         prop = props.get(0)
         if prop is not None and prop.get_symbol() is not None:
             self.mode_symbol = prop.get_symbol().get_text()
@@ -110,6 +116,25 @@ class Client:
         for char in text:
             if not self.press(ord(char)):
                 fail(f"{char!r} がエンジンに消費されませんでした")
+
+    def refocus(self) -> None:
+        """入力先を離れて戻る。設定ツールから入力先に戻ったときと同じ通知がエンジンに届く"""
+        self.context.focus_out()
+        self.pump(0.2)
+        self.context.focus_in()
+        self.pump(0.3)
+
+
+def settings_command(option: str, changes: dict | None = None) -> None:
+    """設定ツールと同じように、エンジンの実行ファイルを呼んで設定を書き換える"""
+    subprocess.run(
+        [os.environ["AZK_E2E_ENGINE"], option],
+        input=None if changes is None else json.dumps(changes),
+        text=True,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 failures: list[str] = []
@@ -239,6 +264,46 @@ def main() -> None:
     client.type("ka")
     expect("フォーカスを戻した後の未確定文字列", client.preedit, "か")
     client.press(ESCAPE)
+
+    print("トップバーのメニューに設定を出す")
+    expect("プロパティ", client.property_keys, ["InputMode", "Setup"])
+
+    print("設定ツールが変えた設定は、入力先に戻ったときに反映される")
+    client.type(",")
+    expect("句読点 (変更前)", client.preedit, "、")
+    client.press(ESCAPE)
+    settings_command("--apply-settings", {"punctuationStyle": 4, "inputStyle": "defaultKanaJIS"})
+    client.refocus()
+    client.type("q")
+    expect("かな入力 (JIS) の q", client.preedit, "た")
+    client.press(ESCAPE)
+    settings_command("--apply-settings", {"inputStyle": "default"})
+    client.refocus()
+    client.type(",")
+    expect("句読点 (変更後)", client.preedit, "，")
+    client.press(ESCAPE)
+    settings_command("--apply-settings", {"punctuationStyle": 1})
+
+    print("設定ツールで登録した単語が候補に出る")
+    word = "設定ツール登録語"
+    settings_command("--apply-settings", {"userDictionary": [{"word": word, "reading": "あずてすご"}]})
+    client.refocus()
+    client.type("azutesugo")
+    client.press(SPACE)
+    expect("候補に登録した単語がある", word in (client.candidates or []), True)
+    client.press(ESCAPE)
+    client.press(ESCAPE)
+
+    print("設定ツールが頼んだ学習データのリセットに応じる")
+    data_directory = os.path.join(os.environ["XDG_DATA_HOME"], "azooKey")
+    memory_directory = os.path.join(data_directory, "memory")
+    # 学習データは確定の 2 秒後に保存される
+    client.pump(3)
+    expect("リセット前は学習データがある", os.path.exists(os.path.join(memory_directory, "memory.louds")), True)
+    settings_command("--reset-learning")
+    client.refocus()
+    expect("学習データのファイル", [name for name in os.listdir(memory_directory) if name.startswith("memory")], [])
+    expect("応じた依頼を記録する", os.path.exists(os.path.join(data_directory, "learning-reset-handled")), True)
 
     if os.environ.get("AZK_E2E_ZENZAI") == "1":
         print("Zenzai: カーソルの左の文によって変換が変わる")

@@ -16,10 +16,19 @@ if arguments.contains("--help") {
       --ibus      ibus-daemon から起動されたときに付ける
       --version   バージョンを表示する
 
+    設定ツール (azookey-setup) が使うコマンド:
+
+      --print-settings   設定を JSON で標準出力に書く
+      --apply-settings   標準入力の JSON にある項目を保存する
+      --reset-learning   学習データのリセットをエンジンに頼む
+
     引数なしで起動すると、動いている ibus-daemon にエンジンを登録する。
     インストールせずに試すときに使う (`ibus engine azookey` で切り替える)。
     """)
     exit(0)
+}
+if let status = SettingsCommand.run(arguments: Array(arguments)) {
+    exit(status)
 }
 
 // 変換器の準備は時間がかかるので、最初のキー入力より前に済ませる

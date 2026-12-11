@@ -212,10 +212,14 @@ enum IBusBridge {
             IBusBridge.withBox(context) { $0.session.candidateClicked(index: Int(index)) }
         }
         callbacks.property_activate = { context, name, _ in
-            guard let name, String(cString: name) == "InputMode" else {
-                return
+            switch name.map({ String(cString: $0) }) {
+            case "InputMode":
+                IBusBridge.withBox(context) { $0.session.toggleInputLanguage() }
+            case "Setup":
+                SetupLauncher.launch()
+            default:
+                break
             }
-            IBusBridge.withBox(context) { $0.session.toggleInputLanguage() }
         }
         callbacks.set_surrounding_text = { context, text, cursor, anchor in
             let surroundingText = SurroundingText(

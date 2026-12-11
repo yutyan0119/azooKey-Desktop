@@ -55,12 +55,14 @@ public final class EngineSession {
     // MARK: - IBus からの通知
 
     public func enable() {
+        self.host.reloadSettings()
         CustomInputTableStore.registerIfExists()
         self.segmentsManager.activate()
         self.client?.updateInputMode(self.inputLanguage)
     }
 
     public func focusIn() {
+        self.host.reloadSettings()
         CustomInputTableStore.registerIfExists()
         self.segmentsManager.activate()
         // 別の入力先で切り替えた入力モードを引き継ぐ

@@ -21,6 +21,14 @@ public final class ConverterHost {
     public let englishWordDetector: EnglishWordDetector
 
     private let learningDataCommitScheduler = DebouncedActionScheduler()
+
+    /// 変換器に読み込ませたユーザー辞書の、設定に保存されている値
+    private var loadedUserDictionaryData: Data?
+    /// 最後に応じた、学習データのリセットの依頼。エンジンを起動し直しても覚えているように、ファイルにも書く
+    private var handledLearningResetRequest: String?
+    private var handledLearningResetRequestURL: URL {
+        self.dataDirectoryURL.appendingPathComponent("learning-reset-handled", isDirectory: false)
+    }
     private static let learningDataCommitDelay: TimeInterval = 2
 
     /// Core が読む Zenzai のモデルのファイル名。macOS 版はアプリのリソースに同梱している
@@ -44,6 +52,7 @@ public final class ConverterHost {
             dataDirectoryURL: dataDirectoryURL
         )
         try? FileManager.default.createDirectory(at: self.memoryDirectoryURL, withIntermediateDirectories: true)
+        self.handledLearningResetRequest = try? String(contentsOf: self.handledLearningResetRequestURL, encoding: .utf8)
     }
 
     /// Zenzai のモデルが置かれているか
@@ -79,6 +88,7 @@ public final class ConverterHost {
     /// 設定に保存されたユーザー辞書を変換器が読める形式に書き出し、読み込ませる
     public func exportUserDictionaryAndReload(force: Bool) {
         let memoryDirectoryURL = self.memoryDirectoryURL
+        self.loadedUserDictionaryData = SettingsStore.userDictionaryData
         do {
             if force || !CompiledUserDictionaryStore.hasExportedDictionary(memoryDirectoryURL: memoryDirectoryURL) {
                 try CompiledUserDictionaryStore.exportCurrentDictionaries(memoryDirectoryURL: memoryDirectoryURL)
@@ -89,6 +99,37 @@ public final class ConverterHost {
             )
         } catch {
             FileHandle.standardError.write(Data("azooKey: ユーザー辞書を書き出せません: \(error)\n".utf8))
+        }
+    }
+
+    // MARK: - 設定ツールによる変更
+
+    /// 設定ツールが書き換えた設定を読み直す。入力先にフォーカスが移るたびに呼ぶ。
+    ///
+    /// 設定ツールは別のプロセスなので、変更を知らせる代わりに、ここで保存先を読み直す。
+    /// 設定ツールから入力先に戻るときには必ずフォーカスが移るので、変更は入力を始める前に反映される。
+    public func reloadSettings() {
+        SettingsStore.reloadFromDisk()
+        if SettingsStore.userDictionaryData != self.loadedUserDictionaryData {
+            self.exportUserDictionaryAndReload(force: true)
+        }
+        if let request = SettingsStore.learningResetRequest, request != self.handledLearningResetRequest {
+            self.resetLearningData()
+            self.handledLearningResetRequest = request
+            try? request.write(to: self.handledLearningResetRequestURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// 学習データを、メモリーにあるものも保存したものも消す
+    public func resetLearningData() {
+        self.kanaKanjiConverter.resetMemory()
+        // 変換器は、起動してから一度も変換していないと保存先を知らず、ファイルを消さない。
+        // その場合のために、変換器が消すのと同じファイルをここでも消す
+        let suffixes = [".loudstxt3", ".loudschars2", ".memorymetadata", ".louds", ".pause", "learningMemory.txt"]
+        let fileManager = FileManager.default
+        let fileURLs = (try? fileManager.contentsOfDirectory(at: self.memoryDirectoryURL, includingPropertiesForKeys: nil)) ?? []
+        for fileURL in fileURLs where suffixes.contains(where: { fileURL.path.hasSuffix($0) || fileURL.path.hasSuffix($0 + ".2") }) {
+            try? fileManager.removeItem(at: fileURL)
         }
     }
 }
